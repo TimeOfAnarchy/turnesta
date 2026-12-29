@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '../App';
 import { useDayAppointments } from '../AppointmentEditors';
@@ -6,7 +6,7 @@ import { ApiError } from '../api';
 import type { AppointmentSummary } from '../appointments';
 import { isAppointmentAction } from '../appointments';
 import type { BookingCommand, BookingReceipt, Offer, Preset, Specialist } from '../bookings';
-import { bookingApi, BookingCommands, shiftDate, todayAt } from '../bookings';
+import { bookingApi, BookingCommands, todayAt } from '../bookings';
 import { keys } from '../queries';
 import { distinct } from './collections';
 const bookingKey = (tenant: string, location: string) =>
@@ -99,7 +99,7 @@ export function useBookingDay({
   const [withdrawn, setWithdrawn] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const offers = useInfiniteQuery({
-    queryKey: [...base, 'offers', selected?.id, date, withdrawn],
+    queryKey: [...base, 'offers', selected?.id, date, withdrawn, canBook],
     initialPageParam: null as string | null,
     enabled: Boolean(selected) && view === 'schedule',
     queryFn: ({ pageParam, signal }) =>
@@ -120,42 +120,8 @@ export function useBookingDay({
   const appointments = useDayAppointments(tenant, location, selected?.id ?? '', date, false, showClients);
   const history = useDayAppointments(tenant, location, selected?.id ?? '', date, true, showClients && cancelled);
   const items = distinct(offers.data?.pages.flatMap((p) => p.items) ?? []);
-  const nextDay = useQuery({
-    queryKey: [...base, 'next-day', selected?.id, date],
-    enabled:
-      Boolean(selected) &&
-      view === 'schedule' &&
-      offers.isSuccess &&
-      !items.length &&
-      !withdrawn,
-    staleTime: 60_000,
-    retry: false,
-    queryFn: async ({ signal }) => {
-      for (let step = 1; step <= 14; step++) {
-        const day = shiftDate(date, step);
-        const page = await bookingApi.offers(
-          tenant,
-          location,
-          selected!.id,
-          day,
-          false,
-          null,
-          signal,
-        );
-        const ready = page.items.filter((i) => i.state === 'ready');
-        if (ready.length)
-          return {
-            date: day,
-            count: ready.length,
-            booked: ready.reduce(
-              (sum, i) => sum + Math.min(i.reserved_places ?? 0, i.places),
-              0,
-            ),
-          };
-      }
-      return null;
-    },
-  });
+  const summary = offers.data?.pages[0]?.summary;
+  const nextDay = summary?.next_day;
   const timed = items
     .filter((i) => i.mode !== 'by_agreement')
     .sort(
@@ -173,26 +139,15 @@ export function useBookingDay({
   const visible = new Set(items.map((i) => i.id));
   const clients = new Map<string, AppointmentSummary[]>();
   const placed = new Set<string>();
-  const dayAppointments = appointments.data?.pages.flatMap((p) => p.items) ?? [];
+  const dayAppointments = showClients && !appointments.isError
+    ? appointments.data?.pages.flatMap((p) => p.items) ?? []
+    : [];
   for (const a of dayAppointments) {
     if (a.status !== 'confirmed' || !visible.has(a.offer_id) || placed.has(a.id))
       continue;
     placed.add(a.id);
     clients.set(a.offer_id, [...(clients.get(a.offer_id) ?? []), a]);
   }
-  const ready = items.filter((i) => i.state === 'ready');
-  const booked = ready.reduce(
-    (sum, i) => sum + Math.min(i.reserved_places ?? 0, i.places),
-    0,
-  );
-  const free = ready.reduce(
-    (sum, i) =>
-      sum +
-      (i.reserved_places === null || i.blocked_by_booking
-        ? 0
-        : Math.max(i.places - i.reserved_places, 0)),
-    0,
-  );
   const [journal] = useState(
     () => new BookingCommands({ tenant, location, user: userId }, storage()),
   );
@@ -340,9 +295,7 @@ export function useBookingDay({
     agreement,
     clients,
     placed,
-    ready,
-    booked,
-    free,
+    summary,
     journal,
     busy,
     editor,

@@ -137,7 +137,7 @@ pub(super) async fn public(
     origin(&headers, &state)?;
     let Path(slug) = path.map_err(|_| ApiError::bad_request())?;
     let Query(query) = query.map_err(|_| ApiError::bad_request())?;
-    let client_permit = state.client_limit.acquire(&headers).map_err(|()| {
+    let client_permit = state.client_limit.acquire_stream(&headers).map_err(|()| {
         ApiError::rate_limited(
             "too_many_streams",
             "Live connection capacity reached",

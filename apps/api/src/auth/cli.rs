@@ -113,15 +113,15 @@ pub async fn run(command: AuthCommand, pool: &PgPool, public_origin: &str) -> Re
             let hash = super::password::PasswordEngine::default()
                 .hash(read_password()?)
                 .await?;
-            provisioner
-                .create_organization_with_password(
-                    &organization,
-                    &owner_name,
-                    email.as_str(),
-                    &hash,
-                )
+            let created = provisioner
+                .bootstrap_organization(&organization, &owner_name, email.as_str(), &hash)
                 .await?;
-            println!("{}", serde_json::json!({"status": "created"}));
+            let status = if created.is_some() {
+                "created"
+            } else {
+                "exists"
+            };
+            println!("{}", serde_json::json!({"status": status}));
         }
     }
     Ok(())

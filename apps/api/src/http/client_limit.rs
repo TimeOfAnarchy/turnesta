@@ -37,6 +37,7 @@ pub(super) struct ClientLimit {
     header: Option<HeaderName>,
     windows: Arc<Mutex<ClientWindows>>,
     active: ActiveClients,
+    streams: ActiveClients,
 }
 
 impl ClientLimit {
@@ -82,20 +83,32 @@ impl ClientLimit {
     }
 
     pub(super) fn acquire(&self, headers: &HeaderMap) -> Result<Option<ClientPermit>, ()> {
+        self.acquire_from(headers, &self.active)
+    }
+
+    pub(super) fn acquire_stream(&self, headers: &HeaderMap) -> Result<Option<ClientPermit>, ()> {
+        self.acquire_from(headers, &self.streams)
+    }
+
+    fn acquire_from(
+        &self,
+        headers: &HeaderMap,
+        clients: &ActiveClients,
+    ) -> Result<Option<ClientPermit>, ()> {
         if self.header.is_none() {
             return Ok(None);
         }
         let client = self.client(headers).ok_or_else(|| {
             tracing::warn!("configured client IP header is missing or invalid");
         })?;
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = clients.lock().unwrap_or_else(PoisonError::into_inner);
         let count = active.entry(client).or_default();
         if *count >= 8 {
             return Err(());
         }
         *count += 1;
         Ok(Some(ClientPermit {
-            active: self.active.clone(),
+            active: clients.clone(),
             client,
         }))
     }
@@ -171,6 +184,24 @@ mod tests {
         assert!(limit.active.lock().unwrap().is_empty());
         assert!(ClientLimit::default().acquire(&HeaderMap::new()).is_ok());
         assert!(limit.acquire(&HeaderMap::new()).is_err());
+    }
+
+    #[test]
+    fn open_streams_leave_the_snapshot_budget_available() {
+        let limit = limit();
+        let headers = from("203.0.113.1");
+        let streams: Vec<_> = (0..8)
+            .map(|_| limit.acquire_stream(&headers).unwrap())
+            .collect();
+        assert!(limit.clone().acquire_stream(&headers).is_err());
+        let reads: Vec<_> = (0..8).map(|_| limit.acquire(&headers).unwrap()).collect();
+        assert!(limit.acquire(&headers).is_err());
+        drop(streams);
+        assert!(limit.acquire_stream(&headers).is_ok());
+        assert!(limit.acquire(&headers).is_err());
+        drop(reads);
+        assert!(limit.streams.lock().unwrap().is_empty());
+        assert!(limit.active.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -65,10 +65,17 @@ if [ -z "$retained_id" ]; then docker tag "$previous_id" "$retained"; fi
 
 export TURNESTA_IMAGE="$resolved"
 if [ "$local_image" = false ]; then compose pull api; fi
-backup=$(./scripts/backup.sh)
-changed=true
+prepare_images
+previous_containers=$(compose --profile mail ps --status running --quiet api worker caddy)
+phase=stopping
 restore_environment() {
-    if [ "$changed" = true ]; then
+    if [ "$phase" = stopping ]; then
+        # No migration has started. Resume only containers that were running.
+        for id in $previous_containers; do
+            docker start "$id" > /dev/null || echo "Could not restart $id. Inspect the stack." >&2
+        done
+    elif [ "$phase" = upgrading ]; then
+        compose --profile mail stop api worker caddy || echo 'Check for running services before recovery.' >&2
         if cat "$snapshot" > .env; then
             echo "Update failed; .env restored from $snapshot." >&2
         else
@@ -81,12 +88,17 @@ restore_environment() {
 }
 trap restore_environment EXIT
 trap 'exit 1' HUP INT TERM
-# Old API/worker processes must not use a schema while incompatible migrations run.
-compose stop api worker
+# Freeze writes before the rollback snapshot, including during offsite upload.
+compose --profile mail stop api worker caddy
+backup=$(./scripts/backup.sh)
+phase=upgrading
 sed -i "s|^TURNESTA_IMAGE=.*|TURNESTA_IMAGE=$resolved|" .env
-compose up --pull never --wait
+compose up --pull never --wait db
+compose run --rm --no-deps db-bootstrap
+compose run --rm --no-deps migrator
 compose run --rm --no-deps inspector > /dev/null
-changed=false
+start_checked_services
+phase=complete
 trap - EXIT HUP INT TERM
 echo "Updated. Backup: $backup"
 echo "Environment snapshot: $snapshot"

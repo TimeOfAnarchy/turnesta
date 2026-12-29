@@ -1256,6 +1256,13 @@ async fn first_organization_and_password_are_created_together() {
         .hash(Zeroizing::new(phrase.into()))
         .await
         .unwrap();
+    assert!(
+        provisioner
+            .bootstrap_organization(&name, &owner, &email, &hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
     provisioner
         .create_organization_with_password(&name, &owner, &email, &hash)
         .await

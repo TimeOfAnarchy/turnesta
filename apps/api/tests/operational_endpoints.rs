@@ -83,6 +83,37 @@ async fn idle_api_can_be_scraped_before_the_first_request() {
 }
 
 #[tokio::test]
+async fn booking_admission_limit_is_distinct_from_a_transaction_rejection() {
+    let app = router(offline_state().with_client_ip_header(Some("x-real-ip".parse().unwrap())));
+    let uri = format!("/api/public/bookings/{}/receipt", uuid::Uuid::new_v4());
+    for attempt in 1..=11 {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(&uri)
+                    .header("origin", "http://127.0.0.1:8080")
+                    .header("x-real-ip", "192.0.2.19")
+                    .header("x-booking-access", "ab".repeat(32))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if attempt <= 10 {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        } else {
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["code"],
+                "booking_client_limit"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn metrics_are_internal_and_aggregate_only_route_templates_and_limit_reasons() {
     let state = offline_state().with_client_ip_header(Some("x-real-ip".parse().unwrap()));
     let metrics = state.metrics_router();

@@ -1,0 +1,9 @@
+# Overlay for one-off checks only. The live API and worker never use this database.
+services:
+  migrator:
+    environment:
+      DATABASE_URL: postgresql://turnesta_migrator:${TURNESTA_MIGRATOR_DB_PASSWORD:?required}@db:5432/turnesta_restore
+  inspector:
+    environment:
+      DATABASE_URL: postgresql://turnesta_migrator:${TURNESTA_MIGRATOR_DB_PASSWORD:?required}@db:5432/turnesta_restore
+      TURNESTA_VERIFY_RUNTIME_DATABASE_URL: postgresql://turnesta_api:${TURNESTA_API_DB_PASSWORD:?required}@db:5432/turnesta_restore

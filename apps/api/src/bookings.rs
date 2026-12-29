@@ -350,40 +350,75 @@ pub(crate) async fn lock_calendar(
     Ok(())
 }
 
-// No contacts enter the schedule projection. Employee sees unknown occupancy,
-// rather than a false zero caused by the private appointment RLS policy.
-const OFFER_PROJECTION: &str = "SELECT v.*,
-   CASE WHEN $8 THEN (
-     SELECT count(*)
-     FROM bookings.appointments a
-     WHERE a.tenant_id = v.tenant_id
-       AND a.offer_id = v.id
-       AND a.status = 'confirmed'
-   ) END AS reserved_places,
-   CASE WHEN $8 THEN EXISTS(
-     SELECT 1
-     FROM bookings.appointments a
-     WHERE a.tenant_id = v.tenant_id
-       AND a.specialist_id = v.specialist_id
-       AND a.offer_id <> v.id
-       AND a.status = 'confirmed'
-       AND bookings.times_conflict(
-         a.starts_at, a.ends_at, v.starts_at::timestamptz, v.ends_at::timestamptz
-       )
-   ) END AS blocked_by_booking
- FROM bookings.offer_details v
- WHERE tenant_id = $1
-   AND location_id = $2
-   AND specialist_id = $3
-   AND (date = to_char(bookings.valid_date($4), 'YYYY-MM-DD') OR date IS NULL)
-   AND ($5::uuid IS NULL OR id > $5)
-   AND ($6 OR state <> 'withdrawn' OR EXISTS(SELECT 1
-         FROM bookings.appointments a
-         WHERE a.tenant_id = v.tenant_id
-           AND a.offer_id = v.id
-           AND a.status = 'confirmed'))
- ORDER BY id
- LIMIT $7";
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct NextBookingDay {
+    pub date: String,
+    pub count: i64,
+    pub booked: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct BookingDaySummary {
+    pub total: i64,
+    pub ready: i64,
+    pub booked: Option<i64>,
+    pub free: Option<i64>,
+    pub next_day: Option<NextBookingDay>,
+}
+
+// Use one statement snapshot for the page and its totals. $8 gates all occupancy
+// values because an employee's RLS-filtered appointments would give false zeros.
+const OFFER_PROJECTION: &str = r#"
+WITH day AS MATERIALIZED (
+    SELECT o.id, o.state, o.places, o.starts_local, o.local_date,
+        CASE WHEN $8 THEN (
+            SELECT count(*) FROM bookings.appointments a
+            WHERE a.tenant_id=$1 AND a.offer_id=o.id AND a.status='confirmed'
+        ) END AS reserved_places,
+        CASE WHEN $8 THEN EXISTS (
+            SELECT 1 FROM bookings.appointments a
+            WHERE a.tenant_id=$1 AND a.specialist_id=$3 AND a.offer_id<>o.id
+              AND a.status='confirmed'
+              AND bookings.times_conflict(a.starts_at,a.ends_at,o.starts_at,o.ends_at)
+        ) END AS blocked_by_booking
+    FROM bookings.offers o
+    WHERE o.tenant_id=$1 AND o.location_id=$2 AND o.specialist_id=$3
+      AND (o.local_date=bookings.valid_date($4) OR o.local_date IS NULL)
+), visible AS MATERIALIZED (
+    SELECT *, row_number() OVER (ORDER BY starts_local NULLS LAST,local_date NULLS LAST,id) AS pos
+    FROM day WHERE $6 OR state<>'withdrawn' OR reserved_places>0
+), page AS (
+    SELECT * FROM visible
+    WHERE $5::uuid IS NULL OR pos>(SELECT pos FROM visible WHERE id=$5)
+    ORDER BY pos LIMIT $7
+), nearest AS (
+    SELECT local_date, count(*) AS amount FROM bookings.offers
+    WHERE tenant_id=$1 AND location_id=$2 AND specialist_id=$3 AND state='ready'
+      AND NOT $6 AND NOT EXISTS(SELECT 1 FROM visible)
+      AND local_date BETWEEN bookings.valid_date($4)+1 AND bookings.valid_date($4)+14
+    GROUP BY local_date ORDER BY local_date LIMIT 1
+)
+SELECT coalesce((
+    SELECT jsonb_agg(to_jsonb(v) || jsonb_build_object(
+        'reserved_places',p.reserved_places,'blocked_by_booking',p.blocked_by_booking
+    ) ORDER BY p.pos)
+    FROM page p JOIN bookings.offer_details v ON v.tenant_id=$1 AND v.id=p.id
+), '[]'::jsonb), jsonb_build_object(
+    'total',count(*),
+    'ready',count(*) FILTER (WHERE state='ready'),
+    'booked',CASE WHEN $8 THEN coalesce(sum(reserved_places),0) END,
+    'free',CASE WHEN $8 THEN CASE WHEN $9 THEN
+        coalesce(sum(greatest(places-reserved_places,0))
+            FILTER (WHERE state='ready' AND NOT blocked_by_booking),0)
+        ELSE 0 END END,
+    'next_day',(SELECT jsonb_build_object(
+        'date',to_char(n.local_date,'YYYY-MM-DD'),'count',n.amount,
+        'booked',CASE WHEN $8 THEN (SELECT count(*) FROM bookings.appointments a
+           WHERE a.tenant_id=$1 AND a.location_id=$2 AND a.specialist_id=$3
+             AND a.local_date=n.local_date AND a.status='confirmed') END
+    ) FROM nearest n)
+) FROM visible
+"#;
 
 pub async fn specialists(
     pool: &impl TenantPool,
@@ -454,26 +489,21 @@ pub async fn offers(
     tenant: TenantId,
     location: LocationId,
     page: OfferPage<'_>,
-) -> Result<Vec<Offer>, BookingError> {
+) -> Result<(Vec<Offer>, BookingDaySummary), BookingError> {
     let mut s = TenantSession::begin(pool, user, tenant).await?;
     location_zone(&mut s, location, false).await?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1
-             FROM bookings.specialists
-             WHERE tenant_id = $1
-               AND location_id = $2
-               AND id = $3)",
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT enabled FROM bookings.specialists
+         WHERE tenant_id=$1 AND location_id=$2 AND id=$3",
     )
     .bind(tenant)
     .bind(location)
     .bind(page.specialist)
-    .fetch_one(s.connection())
-    .await?;
-    if !exists {
-        return Err(BookingError::NotFound);
-    }
+    .fetch_optional(s.connection())
+    .await?
+    .ok_or(BookingError::NotFound)?;
     let staff = s.role() != crate::core::Role::Employee;
-    let rows = sqlx::query_as(OFFER_PROJECTION)
+    let (Json(rows), Json(summary)) = sqlx::query_as(OFFER_PROJECTION)
         .bind(tenant)
         .bind(location)
         .bind(page.specialist)
@@ -482,7 +512,8 @@ pub async fn offers(
         .bind(page.include_withdrawn)
         .bind(page.limit.clamp(1, 100) + 1)
         .bind(staff)
-        .fetch_all(s.connection())
+        .bind(enabled)
+        .fetch_one(s.connection())
         .await?;
     // Validate even when an empty relation lets the planner skip the predicate.
     sqlx::query("SELECT bookings.valid_date($1)")
@@ -490,7 +521,7 @@ pub async fn offers(
         .execute(s.connection())
         .await?;
     s.commit().await?;
-    Ok(rows)
+    Ok((rows, summary))
 }
 
 pub async fn execute(

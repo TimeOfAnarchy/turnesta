@@ -326,6 +326,8 @@ struct ErrorResponse {
         bookings_http::BookingSpecialistPage,
         bookings_http::BookingPresetPage,
         bookings_http::BookingOfferPage,
+        crate::bookings::BookingDaySummary,
+        crate::bookings::NextBookingDay,
         bookings_http::OverlapResponse,
         HealthResponse,
         HealthStatus,

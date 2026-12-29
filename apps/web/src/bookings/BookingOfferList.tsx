@@ -31,7 +31,7 @@ export function BookingOfferList({
   return (
     <div className="booking-offer-list">
       {values.map((item) => {
-        const people = clients.get(item.id) ?? [];
+        const people = canBook ? clients.get(item.id) ?? [] : [];
         const label = `${item.title || 'Приём'} ${timeLabel(item)}`;
         return (
           <article

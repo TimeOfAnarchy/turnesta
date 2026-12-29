@@ -13,6 +13,13 @@ cat > "$work/bin/docker" <<'DOCKER'
 set -eu
 echo "$*" >> "$TEST_ROOT/docker.log"
 case " $* " in
+    *' config --images '*) echo postgres:test ;;
+    *' config --services '*) echo api ;;
+    *' image inspect '*) exit 0 ;;
+    *'SELECT EXISTS(SELECT 1 FROM pg_database'*) echo "${TEST_PREVIOUS:-f}" ;;
+    *' --file deploy/compose.restore.yaml run --rm --no-deps inspector '*) exit "${TEST_INSPECT_EXIT:-0}" ;;
+    *' --file deploy/compose.restore.yaml run --rm --no-deps migrator '*) exit "${TEST_MIGRATE_EXIT:-0}" ;;
+    *' BEGIN; ALTER DATABASE '*) exit "${TEST_SWAP_EXIT:-0}" ;;
     *' pg_dump '*)
         printf 'PGDMP-FIXTURE'
         if [ "${TEST_DUMP_DELAY:-0}" -gt 0 ]; then : > "$TEST_ROOT/dump-started"; sleep "$TEST_DUMP_DELAY"; fi
@@ -130,10 +137,28 @@ if TEST_DECRYPT_FAIL=true sh scripts/restore.sh "$archive" "$work/identity" > "$
 if printf 'restore\n' | TEST_DECRYPT_FAIL_SECOND=true sh scripts/restore.sh "$archive" "$work/identity" > "$work/restore-failure.out" 2>&1; then exit 1; fi
 if grep -q 'ALTER DATABASE' "$work/docker.log"; then exit 1; fi
 
+for mode in TEST_MIGRATE_EXIT TEST_INSPECT_EXIT TEST_SWAP_EXIT; do
+    : > "$work/docker.log"
+    if printf 'restore\n' | env "$mode=7" TEST_PREVIOUS=t sh scripts/restore.sh "$archive" "$work/identity" > "$work/$mode.out" 2>&1; then exit 1; fi
+    if grep -q 'up .*--no-deps api' "$work/docker.log"; then exit 1; fi
+    if grep -q 'DROP DATABASE turnesta_displaced_' "$work/docker.log"; then exit 1; fi
+    if [ "$mode" != TEST_SWAP_EXIT ] && grep -q 'ALTER DATABASE\|stop api\|DROP DATABASE IF EXISTS turnesta_previous' "$work/docker.log"; then exit 1; fi
+done
+
+: > "$work/docker.log"
+printf 'restore\n' | TEST_PREVIOUS=t sh scripts/restore.sh "$archive" "$work/identity" > "$work/rotate.out"
+awk '/BEGIN; ALTER DATABASE turnesta_previous RENAME TO turnesta_displaced_.*; ALTER DATABASE turnesta RENAME TO turnesta_previous; ALTER DATABASE turnesta_restore RENAME TO turnesta; COMMIT;/ {swap=NR}
+    /DROP DATABASE turnesta_displaced_/ {cleanup=NR}
+    END {exit !(swap > 0 && cleanup > swap)}' "$work/docker.log"
+
 : > "$work/docker.log"
 printf 'restore\n' | TURNESTA_BACKUP_AGE_IDENTITY="$work/identity" sh scripts/restore.sh "$archive" > "$work/restore-success.out"
-grep -q 'ALTER DATABASE turnesta RENAME TO turnesta_previous' "$work/docker.log"
-grep -q 'ALTER DATABASE turnesta_restore RENAME TO turnesta' "$work/docker.log"
+awk '/compose.restore.yaml run --rm --no-deps migrator/ {migrate=NR}
+    /compose.restore.yaml run --rm --no-deps inspector/ {inspect=NR}
+    /stop api worker caddy/ {stop=NR}
+    /BEGIN; ALTER DATABASE turnesta RENAME TO turnesta_previous; ALTER DATABASE turnesta_restore RENAME TO turnesta; COMMIT;/ {swap=NR}
+    /up .*--no-deps api$/ {up=NR}
+    END {exit !(migrate > 0 && migrate < inspect && inspect < stop && stop < swap && swap < up)}' "$work/docker.log"
 
 mkdir -p "$work/plain/scripts"
 cp "$work/scripts/common.sh" "$work/scripts/backup.sh" "$work/plain/scripts/"

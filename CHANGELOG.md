@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Staff workspaces isolate cached data by user and hide client details as soon as the refreshed role loses access.
+- Migration 46 lets retention remove the last delivery linked to a team invitation. A rejected invitation to an unverified mailbox releases the pending team command.
+- Queue streams and public HTTP reads have independent per-client limits. Booking recovery checks the existing receipt before retrying and preserves the original request during IP throttling. Delayed responses cannot undo newer receipt updates.
+- The staff schedule lists offers in time order and reports full-day counts independently of pagination. Confirmed visits on withdrawn offers remain in the booked count.
+- Concurrent installers create one initial organization. Server updates prepare all images and stop writers before the rollback backup. Restore validates the staging database before a transactional name swap. See [maintenance procedures](docs/OPERATIONS.md#updates-and-restore) for the longer update window.
+
 ## [0.1.1](https://github.com/TimeOfAnarchy/turnesta/releases/tag/v0.1.1) — 2026-11-18
 
 ### Security

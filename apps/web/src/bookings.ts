@@ -1,5 +1,6 @@
 import { ApiError, request } from './api.ts';
 import type { Page } from './api.ts';
+import type { components } from './generated/api.ts';
 import {
   isAppointmentAction,
   validAppointmentCommand,
@@ -156,7 +157,7 @@ export const bookingApi = {
     after: string | null,
     signal: AbortSignal,
   ) =>
-    request<Page<Offer>>(
+    request<Page<Offer> & { summary: components['schemas']['BookingDaySummary'] }>(
       `${base(tenant, location)}/offers?${paging(after)}&${new URLSearchParams({ specialist_id: specialist, date, include_withdrawn: String(withdrawn) })}`,
       { signal },
     ),

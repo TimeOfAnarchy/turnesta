@@ -67,6 +67,7 @@ async function start(slug, root) {
   };
   let client;
   let generation = 0;
+  let receiptGeneration = 0;
   let controller;
   try {
     await probeBookingStorage(localStorage, navigator.locks);
@@ -212,6 +213,7 @@ async function start(slug, root) {
   }
   async function perform(recover = false) {
     if (!client || s.storageError || s.busy) return;
+    ++receiptGeneration;
     s.busy = true;
     s.error = null;
     render();
@@ -235,7 +237,7 @@ async function start(slug, root) {
         });
       }
       s.receipt = result;
-      s.receiptToken = client.read().history[0].token;
+      s.receiptToken = client.observed;
       s.step = 'receipt';
       s.answers = {};
       s.selected = null;
@@ -262,11 +264,15 @@ async function start(slug, root) {
   }
   async function openReceipt(token) {
     if (!client || s.busy) return;
+    const mine = ++receiptGeneration;
     s.busy = true;
     s.error = null;
     render();
     try {
-      s.receipt = await client.receipt(token);
+      const value = await client.receipt(token);
+      if (mine !== receiptGeneration) return;
+      if (s.receiptToken !== token || !s.receipt || value.version >= s.receipt.version)
+        s.receipt = value;
       s.receiptToken = token;
       s.step = 'receipt';
       client.acknowledge();
@@ -280,16 +286,19 @@ async function start(slug, root) {
   }
   async function refreshReceipt() {
     const token = s.receiptToken;
+    const mine = ++receiptGeneration;
     try {
       const value = await client.receipt(token);
-      if (s.step !== 'receipt' || s.receiptToken !== token || s.busy) return;
-      if (value.version !== s.receipt.version || s.error) {
+      if (mine !== receiptGeneration || s.step !== 'receipt' || s.receiptToken !== token || s.busy) return;
+      if (value.version < s.receipt.version) return;
+      if (value.version > s.receipt.version || s.error) {
         s.receipt = value;
         s.error = null;
         render();
       }
     } catch (error) {
       if (
+        mine === receiptGeneration &&
         s.step === 'receipt' &&
         s.receiptToken === token &&
         !s.busy &&
@@ -795,6 +804,7 @@ async function start(slug, root) {
             disabled: locked(),
             onClick: () => {
               client?.acknowledge();
+              ++receiptGeneration;
               s.step = 'calendar';
               s.receipt = null;
               s.answers = {};
@@ -840,7 +850,7 @@ async function start(slug, root) {
           node(
             'p',
             {},
-            'Повторим исходный запрос и проверим, была ли создана запись.',
+            'Сначала проверим, была ли создана запись. Если её нет, повторим исходный запрос.',
           ),
           node(
             'button',

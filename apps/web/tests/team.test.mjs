@@ -102,6 +102,7 @@ test('lost team reply persists exact command and explicit recovery reuses the ke
 test('definitive team errors clear pending and unknown errors retain it', async () => {
   for (const code of [
     'team_version_conflict',
+    'account_email_unverified',
     'invalid_name',
     'team_member_exists',
     'team_rate_limited',

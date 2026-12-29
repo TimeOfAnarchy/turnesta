@@ -40,14 +40,15 @@ if [ "$encrypted" = true ]; then
 fi
 
 sql() {
-    compose exec -T db psql --no-psqlrc --quiet -v ON_ERROR_STOP=1 -U turnesta -d "$1" -c "$2" 9>&-
+    compose exec -T db psql --no-psqlrc --quiet --tuples-only --no-align -v ON_ERROR_STOP=1 -U turnesta -d "$1" -c "$2" 9>&-
 }
 
 printf 'This replaces all current data with %s. Type "restore" to continue: ' "$archive"
 IFS= read -r confirmation || fail 'Restore cancelled.'
 [ "$confirmation" = restore ] || fail 'Restore cancelled.'
 
-compose up --detach --wait db 9>&-
+prepare_images 9>&-
+compose up --pull never --detach --wait db 9>&-
 compose run --rm --no-deps db-bootstrap 9>&-
 
 sql postgres 'DROP DATABASE IF EXISTS turnesta_restore'
@@ -68,12 +69,23 @@ else
     compose exec -T db pg_restore --no-password --exit-on-error --single-transaction -U turnesta -d turnesta_restore < "$archive" 9>&-
 fi
 
-compose stop api worker caddy 9>&-
-sql postgres 'DROP DATABASE IF EXISTS turnesta_previous'
-sql postgres 'ALTER DATABASE turnesta RENAME TO turnesta_previous'
-sql postgres 'ALTER DATABASE turnesta_restore RENAME TO turnesta'
+compose --file deploy/compose.restore.yaml run --rm --no-deps migrator 9>&-
+compose --file deploy/compose.restore.yaml run --rm --no-deps inspector 9>&- > /dev/null
 
-compose up --wait 9>&-
-compose run --rm inspector 9>&- > /dev/null
+# Keep the previous recovery point intact if any rename fails.
+prior=$(sql postgres "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='turnesta_previous')")
+case "$prior" in
+    t) displaced="turnesta_displaced_$(date -u +%Y%m%d%H%M%S)_$$"
+       rotate="ALTER DATABASE turnesta_previous RENAME TO $displaced; " ;;
+    f) rotate='' ;;
+    *) fail 'Could not identify the previous recovery database.' ;;
+esac
+compose --profile mail stop api worker caddy 9>&-
+sql postgres "BEGIN; ${rotate}ALTER DATABASE turnesta RENAME TO turnesta_previous; ALTER DATABASE turnesta_restore RENAME TO turnesta; COMMIT;"
+if [ "$prior" = t ]; then
+    sql postgres "DROP DATABASE $displaced" || echo "Previous recovery database retained as $displaced." >&2
+fi
+
+start_checked_services 9>&-
 
 echo 'Restored. The replaced data stays in the database turnesta_previous until the next restore.'

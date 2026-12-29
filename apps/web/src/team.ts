@@ -153,6 +153,7 @@ export class TeamCommands {
             'invalid_request',
             'invalid_name',
             'invalid_team_command',
+            'account_email_unverified',
             'team_member_unavailable',
             'team_rate_limited',
             'team_member_exists',
@@ -183,7 +184,7 @@ export function teamError(error: unknown): string | undefined {
   return (
     {
       invalid_name: 'Введите имя от 1 до 120 символов без управляющих символов.',
-        account_email_unverified: 'Аккаунт создан в другой организации без подтверждения почты. Его владелец должен сначала подтвердить свой email через письмо для входа. После этого повторите приглашение.',
+      account_email_unverified: 'Аккаунт создан в другой организации без подтверждения почты. Его владелец должен сначала подтвердить свой email через письмо для входа. После этого повторите приглашение.',
       team_member_exists:
         'Этот участник уже есть в команде. Обновите список и измените его доступ отдельно.',
       team_rate_limited:

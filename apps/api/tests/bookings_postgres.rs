@@ -2097,7 +2097,7 @@ async fn appointments_occupied_offer_guards_time_capacity_and_keeps_closed_booki
     }
     f.execute(edit(4, "2026-11-14".into(), OfferState::Withdrawn))
         .await;
-    let visible = bookings::offers(
+    let (visible, summary) = bookings::offers(
         &f.runtime,
         f.owner,
         f.tenant,
@@ -2114,6 +2114,9 @@ async fn appointments_occupied_offer_guards_time_capacity_and_keeps_closed_booki
     .unwrap();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].state, OfferState::Withdrawn);
+    assert_eq!(summary.booked, Some(2));
+    assert_eq!(summary.free, Some(0));
+    assert_eq!(summary.ready, 0);
     assert!(matches!(
         appointment_execute(
             &f,
@@ -2183,7 +2186,7 @@ async fn appointments_operator_permissions_rls_scope_and_replay_revocation() {
         .await,
         Err(BookingError::Core(CoreError::Forbidden))
     ));
-    let employee_offers = bookings::offers(
+    let (employee_offers, summary) = bookings::offers(
         &f.runtime,
         employee,
         f.tenant,
@@ -2198,6 +2201,8 @@ async fn appointments_operator_permissions_rls_scope_and_replay_revocation() {
     )
     .await
     .unwrap();
+    assert_eq!(summary.booked, None);
+    assert_eq!(summary.free, None);
     assert!(
         employee_offers[0].reserved_places.is_none()
             && employee_offers[0].blocked_by_booking.is_none()
@@ -2425,6 +2430,7 @@ impl Fixture {
         )
         .await
         .unwrap()
+        .0
     }
     async fn member(&self, role: Role) -> UserId {
         let provisioner = Provisioner::new(self.admin.clone());
@@ -3043,6 +3049,69 @@ async fn booking_rls_roles_composite_links_and_disabled_specialist_are_enforced(
     }
     f.execute(draft).await;
     other.close().await;
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires migrated dedicated PostgreSQL *_test database"]
+async fn offer_totals_and_next_day_cover_the_whole_schedule_in_time_order() {
+    let f = Fixture::new("Europe/Moscow").await;
+    let specialist = f.specialist().await.id;
+    let mut session = TenantSession::begin(&f.runtime, f.owner, f.tenant)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bookings.offers(tenant_id,location_id,specialist_id,id,title,mode,
+             local_date,starts_local,ends_local,starts_at,ends_at,time_zone,places,state)
+         SELECT $1,$2,$3,md5(n::text)::uuid,'Slot','interval',t::date,t,t+interval '1 minute',
+                t AT TIME ZONE 'Europe/Moscow',(t+interval '1 minute') AT TIME ZONE 'Europe/Moscow',
+                'Europe/Moscow',1,'ready'
+         FROM generate_series(0,79) n, LATERAL
+             (SELECT timestamp '2031-02-15 09:00'+n*interval '1 minute' AS t) slot",
+    )
+    .bind(f.tenant)
+    .bind(f.point)
+    .bind(specialist)
+    .execute(session.connection())
+    .await
+    .unwrap();
+    session.commit().await.unwrap();
+    let last = f.offers(specialist, "2031-02-15").await.pop().unwrap();
+    appointment_execute(
+        &f,
+        f.owner,
+        Uuid::new_v4(),
+        record(specialist, last.id, 1, "Late client"),
+    )
+    .await
+    .unwrap();
+    let login = f.login(f.owner).await;
+    let get = |date: &str, suffix: &str| {
+        Request::get(f.url(&format!(
+            "offers?specialist_id={specialist}&date={date}&limit=50{suffix}"
+        )))
+        .header("cookie", &login.0)
+        .body(Body::empty())
+        .unwrap()
+    };
+    let (status, page) = f.json(get("2031-02-15", "")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["items"][0]["starts_local"], "2031-02-15T09:00");
+    assert_eq!(page["summary"]["ready"], 80);
+    assert_eq!(page["summary"]["booked"], 1);
+    assert_eq!(page["summary"]["free"], 79);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let (_, second) = f.json(get("2031-02-15", &format!("&after={cursor}"))).await;
+    assert_eq!(second["items"].as_array().unwrap().len(), 30);
+    assert_eq!(second["items"][0]["starts_local"], "2031-02-15T09:50");
+    assert_eq!(second["summary"], page["summary"]);
+    let (_, empty) = f.json(get("2031-02-01", "")).await;
+    assert_eq!(
+        empty["summary"]["next_day"],
+        json!({"date":"2031-02-15","count":80,"booked":1})
+    );
+    let (_, distant) = f.json(get("2031-01-31", "")).await;
+    assert!(distant["summary"]["next_day"].is_null());
     f.close().await;
 }
 

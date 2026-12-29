@@ -491,6 +491,7 @@ pub(super) struct BookingPresetPage {
 pub(super) struct BookingOfferPage {
     items: Vec<Offer>,
     next_cursor: Option<Uuid>,
+    summary: bookings::BookingDaySummary,
 }
 fn cursor<T>(items: &mut Vec<T>, limit: usize, id: impl Fn(&T) -> Uuid) -> Option<Uuid> {
     if items.len() > limit {
@@ -555,7 +556,7 @@ pub(super) async fn offers(
     let Path((tenant, location)) = path.map_err(|_| ApiError::bad_request())?;
     let Query(query) = query.map_err(|_| ApiError::bad_request())?;
     let limit = limit(query.limit)?;
-    let mut items = bounded(bookings::offers(
+    let (mut items, summary) = bounded(bookings::offers(
         &state.pool,
         signed.user_id,
         tenant,
@@ -570,7 +571,11 @@ pub(super) async fn offers(
     ))
     .await?;
     let next_cursor = cursor(&mut items, limit, |s| s.id);
-    Ok(Json(BookingOfferPage { items, next_cursor }))
+    Ok(Json(BookingOfferPage {
+        items,
+        next_cursor,
+        summary,
+    }))
 }
 #[utoipa::path(post, operation_id="booking_command",path="/api/organizations/{tenant_id}/locations/{location_id}/bookings/commands",tag="bookings",security(("sessionCookie"=[])),params(("tenant_id"=Uuid,Path),("location_id"=Uuid,Path),("Idempotency-Key"=Uuid,Header)),request_body=BookingCommand,responses((status=200,body=BookingReceipt),(status=409,body=OverlapResponse,description="Overlap acknowledgement or version/idempotency conflict")))]
 pub(super) async fn command(

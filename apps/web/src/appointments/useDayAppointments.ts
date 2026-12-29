@@ -6,7 +6,7 @@ export function useDayAppointments(
   specialist: string,
   date: string,
   cancelled: boolean,
-  enabled = true,
+  enabled: boolean,
 ) {
   return useInfiniteQuery({
     queryKey: [
@@ -18,9 +18,11 @@ export function useDayAppointments(
       specialist,
       date,
       cancelled,
+      enabled,
     ],
     initialPageParam: null as string | null,
     enabled,
+    gcTime: 0,
     queryFn: ({ pageParam, signal }) =>
       appointmentApi.list(
         tenant,

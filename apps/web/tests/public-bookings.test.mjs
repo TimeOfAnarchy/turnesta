@@ -68,13 +68,12 @@ function locks() {
 test('public booking survives reload without automatic mutation and removes answers after confirmation', async () => {
   const saved = storage(),
     gate = locks();
-  let original;
   const first = new PublicBookingClient(
     id,
     saved,
     gate,
     async (url, options) => {
-      original = options;
+      assert.equal(options.method, 'POST');
       const persisted = JSON.parse(saved.getItem(first.key));
       assert.equal(
         persisted.pending.token,
@@ -95,7 +94,7 @@ test('public booking survives reload without automatic mutation and removes answ
     gate,
     async (url, options) => {
       calls++;
-      assert.equal(options.body, original.body);
+      assert.equal(options.body, undefined);
       assert.equal(options.headers['X-Booking-Access'], token);
       return receipt;
     },
@@ -110,11 +109,38 @@ test('public booking survives reload without automatic mutation and removes answ
   assert.equal(restored.read().history[0].token, token);
   assert.ok(!saved.getItem(first.key).includes('Private'));
 });
+test('recovery retries only after a missing receipt and retains the original token across admission limits', async () => {
+  const saved = storage();
+  const methods = [];
+  const c = new PublicBookingClient(id, saved, locks(), async (_url, options) => {
+    methods.push(options.method ?? 'GET');
+    assert.equal(options.headers['X-Booking-Access'], token);
+    if (methods.length === 1) throw new TypeError('reply lost');
+    if (methods.length === 2) throw new BookingGuestError(404, 'not_found');
+    if (methods.length === 3) {
+      assert.deepEqual(JSON.parse(options.body), body());
+      throw new BookingGuestError(429, 'booking_client_limit');
+    }
+    if (methods.length === 4) throw new BookingGuestError(429, 'too_many_requests');
+    return receipt;
+  }, () => token);
+  await assert.rejects(c.submit(body()));
+  const original = saved.getItem(c.key);
+  await assert.rejects(c.recover(), { code: 'booking_client_limit' });
+  assert.equal(saved.getItem(c.key), original);
+  await assert.rejects(c.recover(), { code: 'too_many_requests' });
+  assert.equal(saved.getItem(c.key), original);
+  assert.deepEqual(await c.recover(), receipt);
+  assert.deepEqual(methods, ['POST', 'GET', 'POST', 'GET', 'GET']);
+  assert.equal(c.read().pending, null);
+  assert.equal(c.read().history[0].token, token);
+});
 test('legacy pending recovery keeps its original body, while new submissions require a consent version', async () => {
   const saved = storage();
   const legacy = body();
   delete legacy.consent_version;
   const c = new PublicBookingClient(id, saved, locks(), async (_url, options) => {
+    if (!options.method) throw new BookingGuestError(404, 'not_found');
     assert.deepEqual(JSON.parse(options.body), legacy);
     return receipt;
   }, () => token);
@@ -192,6 +218,7 @@ test('known transaction rejections release intent but admission errors and unkno
   for (const [status, code] of [
     [503, 'service_unavailable'],
     [429, 'too_many_requests'],
+    [429, 'booking_client_limit'],
     [409, 'booking_request_conflict'],
     [401, 'booking_access_required'],
   ]) {

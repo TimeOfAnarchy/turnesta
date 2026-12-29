@@ -78,8 +78,8 @@ git pull
 ./scripts/restore.sh backups/turnesta-DATE.dump.age /path/to/age-identity.txt
 ```
 
-An update pins the chosen digest, saves an environment snapshot, backs up and stops API/worker before migrations. Expect downtime. Stop independently managed replicas/admin writers separately. No-argument update retains the pinned version. A failed update can restore `.env` while containers/schema have already changed; review the printed recovery commands and use a matching database backup when reverting an incompatible image.
+An update pins the chosen digest, saves the environment and downloads missing images. The API, worker and proxy stop before the rollback backup. Include offsite upload, migration and inspection in the maintenance window. Stop independently managed replicas and administrative writers separately. No-argument update retains the pinned version. A failed update can restore `.env` after a schema change. Review the printed recovery commands and use a matching database backup when reverting an incompatible image.
 
-Restore is destructive and asks for explicit `restore`. It restores into a staging database before swapping and retains the replaced database until the next restore. It does not automatically back up the current database first. See [operations](OPERATIONS.md) for backup keys, rotation, incident response and rehearsals.
+Restore is destructive and asks for explicit `restore`. It migrates and inspects a staging database, then swaps names in a single transaction. It retains the replaced database until the next successful swap. Take a current backup separately. See [operations](OPERATIONS.md) for backup keys, rotation, incident response and rehearsals.
 
 The project has been checked locally with synthetic data. A real VPS deployment, external SMTP service and real business website integration remain unverified; complete the acceptance checks above on the target environment.

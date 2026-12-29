@@ -3357,6 +3357,56 @@ async fn sse_staff_revalidates_revoked_expired_sessions_and_removed_membership()
 
 #[tokio::test]
 #[ignore = "requires migrated dedicated PostgreSQL *_test database"]
+async fn full_stream_budget_still_allows_snapshot_reads_from_the_same_ip() {
+    let f = Fixture::new().await;
+    let slug = f.publish().await;
+    let hub = LiveHub::new(f.runtime.clone());
+    let task = hub.start();
+    let app = router(
+        AppState::new(
+            f.runtime.clone(),
+            Duration::from_secs(1),
+            DeliveryKey::from_hex(&"17".repeat(32)).unwrap(),
+        )
+        .with_client_ip_header(Some("x-real-ip".parse().unwrap()))
+        .with_queue_live(hub.clone()),
+    );
+    let request = |suffix: &str| {
+        Request::get(format!("/api/public/queues/{slug}{suffix}"))
+            .header("x-real-ip", "192.0.2.19")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let mut streams = Vec::new();
+    for _ in 0..8 {
+        let response = app.clone().oneshot(request("/events")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        streams.push(response);
+    }
+    assert_eq!(
+        app.clone()
+            .oneshot(request("/events"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        app.clone().oneshot(request("")).await.unwrap().status(),
+        StatusCode::OK
+    );
+    drop(streams.pop());
+    assert_eq!(
+        app.oneshot(request("/events")).await.unwrap().status(),
+        StatusCode::OK
+    );
+    drop(streams);
+    stop_live(hub, task).await;
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires migrated dedicated PostgreSQL *_test database"]
 async fn sse_connection_budget_is_released_and_public_clients_cannot_take_staff_slots() {
     let f = Fixture::new().await;
     let slug = f.publish().await;

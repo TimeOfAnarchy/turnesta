@@ -16,6 +16,10 @@ Bookings uses explicit appointment offers and specialist calendars. Staff bookin
 
 Applied SQLx migrations are immutable. Migrations are embedded during compilation and run by a separate process before the new API starts. Old processes must stop before incompatible migrations. The update script stops its Compose API/worker, but independently managed replicas and administrative writers require operator coordination.
 
+Concurrent first-owner installations serialize on a transaction-scoped PostgreSQL advisory lock. The installer checks for an existing organization after acquiring that lock. An explicit administrative organization creation remains independent of first-owner setup.
+
+The staff offers endpoint orders dated times before by-arrangement offers and uses the offer ID as a cursor. Each response includes a full-day `summary` from the same SQL statement as the page. Confirmed visits on withdrawn offers still count as booked. Only ready, unblocked offers of an enabled specialist contribute free places. Undated offers appear on each selected day. An empty default view includes the nearest scheduled day within the following fourteen days when available. Employees receive null occupancy counts. The workspace isolates query caches by signed-in user and discards client lists when booking access ends.
+
 ## Updates and jobs
 
 Queue SSE carries refresh signals, not a durable business event log. One PostgreSQL listener per API process drives a bounded registry; clients reload authoritative snapshots, reconnect and fall back to reads. Bookings currently polls HTTP. Each connection starts with refresh; the client coalesces reads, rejects old generations and rereads on reconnect. A heartbeat only confirms a successfully applied snapshot. Stale display calls are hidden, rather than shown as current.

@@ -46,9 +46,7 @@ export function BookingSchedule(props: BookingScheduleProps) {
     timed,
     agreement,
     placed,
-    ready,
-    booked,
-    free,
+    summary,
     journal,
     busy,
     success,
@@ -252,12 +250,12 @@ export function BookingSchedule(props: BookingScheduleProps) {
               <h2>{dayTitle(date, today)}</h2>
               <p>
                 {selected?.name}
-                {offers.isSuccess && items.length > 0 && (
+                {offers.isSuccess && summary && items.length > 0 && (
                   <>
                     {' · '}
-                    {canBook
-                      ? `приёмов: ${ready.length}${offers.hasNextPage ? '+' : ''}, записано: ${booked}, свободно: ${free}`
-                      : `талонов: ${items.length}${offers.hasNextPage ? '+' : ''}`}
+                    {canBook && summary.booked != null && summary.free != null
+                      ? `приёмов: ${summary.ready}, записано: ${summary.booked}, свободно: ${summary.free}`
+                      : `талонов: ${summary.total}`}
                   </>
                 )}
               </p>
@@ -298,12 +296,12 @@ export function BookingSchedule(props: BookingScheduleProps) {
               <h2>
                 {date === today ? 'Сегодня приёмов нет' : 'На этот день приёмов нет'}
               </h2>
-              {nextDay.data ? (
+              {nextDay ? (
                 <p>
                   Ближайший день с приёмами —{' '}
-                  {dayTitle(nextDay.data.date, today).toLowerCase()} (приёмов:{' '}
-                  {nextDay.data.count}
-                  {canBook ? `, записано: ${nextDay.data.booked}` : ''}).
+                  {dayTitle(nextDay.date, today).toLowerCase()} (приёмов:{' '}
+                  {nextDay.count}
+                  {canBook && nextDay.booked != null ? `, записано: ${nextDay.booked}` : ''}).
                 </p>
               ) : (
                 <p>
@@ -313,11 +311,11 @@ export function BookingSchedule(props: BookingScheduleProps) {
                 </p>
               )}
               <div className="booking-empty-actions">
-                {nextDay.data && (
+                {nextDay && (
                   <button
                     className="button primary"
                     type="button"
-                    onClick={() => setDate(nextDay.data!.date)}
+                    onClick={() => setDate(nextDay.date)}
                   >
                     Перейти к этому дню
                     <Icon name="right" />
@@ -326,7 +324,7 @@ export function BookingSchedule(props: BookingScheduleProps) {
                 {canManage && (
                   <>
                     <button
-                      className={nextDay.data ? 'button secondary' : 'button primary'}
+                      className={nextDay ? 'button secondary' : 'button primary'}
                       type="button"
                       disabled={actionsDisabled || !selected}
                       onClick={() =>

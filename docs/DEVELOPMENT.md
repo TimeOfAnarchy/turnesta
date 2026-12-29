@@ -89,6 +89,20 @@ sh tests/purge.test.sh
 
 These use controlled Docker substitutes and real Linux utilities. Git Bash lacks flock on some installations, so use a Linux environment for maintenance regressions. They do not establish successful real VPS operations. Run syntax/ShellCheck on affected scripts as in CI. `caddy-metrics.test.sh` additionally needs a live target.
 
+### Focused regressions for migration 46 and booking recovery
+
+Use the isolated development database described above. Run the following from the repository root with the selected Compose project. The API and browser scenarios use synthetic data.
+
+```sh
+node scripts/test-postgres.mjs bookings_postgres operations_postgres password_postgres queue_public_postgres team_postgres
+node --experimental-strip-types --test apps/web/tests/public-bookings.test.mjs apps/web/tests/team.test.mjs
+npm --prefix e2e test -- tests/hook-state.spec.js tests/error-boundary.spec.js
+```
+
+The database cases cover linked invitations, employee occupancy masking, day totals past the first page, and HTTP reads with a full SSE budget. The browser cases intercept API responses to exercise role changes, session changes and reordered receipt reads. For deployment rehearsal, also try two simultaneous bootstrap requests with distinct synthetic owners on a fresh empty database. Expect one `created`, one `exists` and one organization. Verify a failed final rename preserves all original database names before testing the successful swap.
+
+The migration 46 rehearsal used an isolated PostgreSQL 18 instance. Concurrent bootstrap produced one organization. A deliberately failed final rename left the original database IDs under their original names. A successful swap retained the replaced database. The inspector rejected a mismatched delivery key and authenticated one pending synthetic invitation with the correct key. The browser cases passed in Chromium, Firefox and WebKit with controlled responses. The complete production Compose upgrade and restore still require a separate VPS rehearsal.
+
 ## Contract changes and verification scope
 
 The committed [OpenAPI snapshot](https://github.com/TimeOfAnarchy/turnesta/blob/main/apps/web/openapi.json) and Rust HTTP handlers define API shapes. Use the snapshot for inspection; `/openapi.json` is available on a local loopback setup and must be explicitly exposed for a server. Generated schema types coexist with handwritten request transport and some DTOs. The snapshot does not establish runtime authorization behavior.

@@ -25,12 +25,34 @@ case "$1" in
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 version) exit 0 ;;
-                ps) echo api-container; exit 0 ;;
+                ps)
+                    echo api-container
+                    if [ "$*" = 'ps --status running --quiet api worker caddy' ]; then
+                        echo caddy-container
+                        if [ "${TEST_MAIL:-false}" = true ]; then echo worker-container; fi
+                    fi
+                    exit 0 ;;
+                config)
+                    case "$2" in
+                        --images) printf '%s\n' "$TURNESTA_IMAGE" postgres:test caddy:test ;;
+                        --services)
+                            printf '%s\n' api db caddy
+                            if [ "${TEST_MAIL:-false}" = true ]; then echo worker; fi ;;
+                        *) exit 1 ;;
+                    esac
+                    exit 0 ;;
                 pull) [ "$2" = api ] && [ "$#" = 2 ]; exit "${TEST_PULL_EXIT:-0}" ;;
-                stop) [ "$*" = 'stop api worker' ]; exit "${TEST_STOP_EXIT:-0}" ;;
-                up) [ "$*" = 'up --pull never --wait' ] || [ "$*" = 'up --pull always --wait' ]; exit "${TEST_UP_EXIT:-0}" ;;
+                stop) [ "$*" = 'stop api worker caddy' ]; exit "${TEST_STOP_EXIT:-0}" ;;
+                up)
+                    case "$*" in
+                        'up --pull never --wait --no-deps caddy') exit "${TEST_CADDY_EXIT:-0}" ;;
+                        'up --pull never --wait db'|'up --pull never --wait --no-deps api'|'up --pull never --wait --no-deps worker') exit "${TEST_UP_EXIT:-0}" ;;
+                        *) exit 1 ;;
+                    esac ;;
                 run)
                     if [ "$*" = 'run --rm --no-deps inspector' ]; then exit "${TEST_INSPECT_EXIT:-0}"; fi
+                    if [ "$*" = 'run --rm --no-deps migrator' ]; then exit "${TEST_MIGRATE_EXIT:-0}"; fi
+                    if [ "$*" = 'run --rm --no-deps db-bootstrap' ]; then exit 0; fi
                     cat > /dev/null
                     echo '{"status":"created"}'
                     exit 0 ;;
@@ -45,6 +67,12 @@ case "$1" in
             echo "${TEST_CURRENT:-$OLD_IMAGE}"
         fi ;;
     info) exit 0 ;;
+    start) exit 0 ;;
+    pull)
+        [ "$2" = caddy:test ] || exit 1
+        [ "${TEST_INFRA_FAIL:-false}" = false ] || exit 1
+        : > "$TEST_LOG.caddy"
+        ;;
     tag) exit 0 ;;
     image)
         [ "$2" = inspect ]; shift 2
@@ -53,6 +81,8 @@ case "$1" in
         image=$1
         case "$image" in
             turnesta-update-previous:*) exit 1 ;;
+            postgres:test) exit 0 ;;
+            caddy:test) [ -e "$TEST_LOG.caddy" ]; exit ;;
             *"$OLD_IMAGE"*|registry.example/app:one) id=$OLD_IMAGE ;;
             *"$NEW_IMAGE"*|registry.example/app:two) id=$NEW_IMAGE ;;
             *) exit 1 ;;
@@ -81,6 +111,7 @@ chmod +x "$work/bin/docker" "$work/scripts/update.sh"
 cat > "$work/scripts/backup.sh" <<'BACKUP'
 #!/bin/sh
 echo backup >> "$TEST_LOG"
+[ "${TEST_BACKUP_FAIL:-false}" = false ] || exit 9
 echo backups/test.dump
 BACKUP
 chmod +x "$work/scripts/backup.sh"
@@ -108,9 +139,13 @@ if grep -q '^backup$\|compose .* up\|compose .* pull' "$TEST_LOG"; then exit 1; 
 grep -q "^TURNESTA_IMAGE=$new_ref$" .env
 cmp .env.before-update "$work/original"
 grep -q 'compose .* pull api' "$TEST_LOG"
-grep -q 'compose .* up --pull never --wait' "$TEST_LOG"
+grep -q 'compose .* up --pull never --wait --no-deps caddy' "$TEST_LOG"
+if grep -q 'up .* --no-deps worker' "$TEST_LOG"; then exit 1; fi
 grep -q '^backup$' "$TEST_LOG"
-awk '/^backup$/ {backup=NR} /compose .* stop api worker$/ {stop=NR} /compose .* up --pull never --wait$/ {up=NR} END {exit !(backup > 0 && backup < stop && stop < up)}' "$TEST_LOG"
+awk '/^pull caddy:test$/ {pull=NR} /stop api worker caddy$/ {stop=NR} /^backup$/ {backup=NR}
+    /run --rm --no-deps migrator$/ {migrate=NR} /run --rm --no-deps inspector$/ {inspect=NR}
+    /up .* --no-deps api$/ {up=NR}
+    END {exit !(pull > 0 && pull < stop && stop < backup && backup < migrate && migrate < inspect && inspect < up)}' "$TEST_LOG"
 grep -Fq "./scripts/update.sh '$old_ref'" "$work/success.out"
 
 reset_env "$old_ref"
@@ -119,6 +154,36 @@ cmp .env "$work/original"
 cmp .env.before-update "$work/original"
 grep -q 'env restored' "$work/failure.out" || grep -q '\.env restored' "$work/failure.out"
 grep -Fq "./scripts/update.sh '$old_ref'" "$work/failure.out"
+if grep -q ' --no-deps api$\|^start ' "$TEST_LOG"; then exit 1; fi
+
+reset_env "$old_ref"
+if TEST_BACKUP_FAIL=true TEST_MAIL=true ./scripts/update.sh registry.example/app:two > "$work/backup-failure.out" 2>&1; then exit 1; fi
+cmp .env "$work/original"
+grep -qx 'start api-container' "$TEST_LOG"
+grep -qx 'start worker-container' "$TEST_LOG"
+grep -qx 'start caddy-container' "$TEST_LOG"
+if grep -q 'compose .* up\|run .* migrator' "$TEST_LOG"; then exit 1; fi
+
+reset_env "$old_ref"
+if TEST_MIGRATE_EXIT=13 ./scripts/update.sh registry.example/app:two > "$work/migrate-failure.out" 2>&1; then exit 1; fi
+cmp .env "$work/original"
+if grep -q ' --no-deps api$\|^start ' "$TEST_LOG"; then exit 1; fi
+
+reset_env "$old_ref"
+TEST_MAIL=true ./scripts/update.sh registry.example/app:two > "$work/mail.out"
+grep -q 'up .* --no-deps worker' "$TEST_LOG"
+
+reset_env "$old_ref"
+if TEST_MAIL=true TEST_CADDY_EXIT=11 ./scripts/update.sh registry.example/app:two > "$work/partial-start.out" 2>&1; then exit 1; fi
+cmp .env "$work/original"
+awk '/up .*--no-deps worker$/ {worker=NR} /up .*--no-deps caddy$/ {proxy=NR} /stop api worker caddy$/ {stop=NR}
+    END {exit !(worker > 0 && worker < proxy && proxy < stop)}' "$TEST_LOG"
+
+reset_env "$old_ref"
+if TEST_LOG="$work/missing-infra.log" TEST_INFRA_FAIL=true ./scripts/update.sh registry.example/app:two > "$work/infra-failure.out" 2>&1; then exit 1; fi
+cmp .env "$work/original"
+grep -qx 'pull caddy:test' "$work/missing-infra.log"
+if grep -q '^backup$\|compose .* stop' "$work/missing-infra.log"; then exit 1; fi
 
 reset_env "$old_ref"
 if TEST_UP_EXIT=9 ./scripts/update.sh registry.example/app:two > "$work/up-failure.out" 2>&1; then exit 1; fi

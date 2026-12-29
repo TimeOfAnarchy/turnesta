@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useOutletContext, useParams } from 'react-router-dom';
 import { api, ApiError, roleLabels, readRecoveryInterval } from './api';
 import type { Organization, Role } from './api';
@@ -23,9 +23,17 @@ export function App() {
   const session = useQuery({ queryKey: ['session'], queryFn: ({ signal }) => api.session(signal), staleTime: 0, refetchInterval: query => readRecoveryInterval(query.state.error) });
   if (session.isPending) return <div className="entry-state"><Brand/><Loading/></div>;
   if (session.isError) return <div className="entry-state"><Brand/><ErrorNotice error={session.error} retry={() => { void session.refetch(); }}/></div>;
-  return <Routes>
+  return <SessionRoutes key={session.data.user_id} userId={session.data.user_id} />;
+}
+
+function SessionRoutes({ userId }: { userId: string }) {
+  const parent = useQueryClient();
+  // A sign-in in another tab can replace the cookie without a local logout.
+  const [client] = useState(() => new QueryClient({ defaultOptions: parent.getDefaultOptions() }));
+  useEffect(() => () => client.clear(), [client]);
+  return <QueryClientProvider client={client}><Routes>
     <Route index element={<OrganizationPicker/>}/>
-    <Route path="organizations/:tenantId" element={<OrganizationLayout userId={session.data.user_id}/>}>
+    <Route path="organizations/:tenantId" element={<OrganizationLayout userId={userId}/>}>
       <Route index element={<LastSection/>}/>
       <Route path="locations" element={<LocationsPage/>}/>
       <Route path="bookings" element={<BookingsPage/>}/>
@@ -37,7 +45,7 @@ export function App() {
       <Route path="queues/:queueId" element={<QueuePage/>}/>
     </Route>
     <Route path="*" element={<Shell><div className="empty-state"><span className="large-icon"><Icon name="grid"/></span><h1>Страница не найдена</h1><p>Вернитесь к своим организациям, чтобы продолжить работу.</p><Link className="button primary" to="/">К организациям <Icon name="arrow"/></Link></div></Shell>}/>
-  </Routes>;
+  </Routes></QueryClientProvider>;
 }
 
 function Shell({ organization, role, children }: { organization?: Organization; role?: Role; children: ReactNode }) {

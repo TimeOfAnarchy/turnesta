@@ -56,15 +56,35 @@ impl Provisioner {
         password_hash: &str,
     ) -> Result<ProvisionedOrganization, CoreError> {
         let mut tx = self.begin().await?;
-        let provisioned = insert_organization(&mut tx, name, owner_name).await?;
-        sqlx::query("SELECT auth.password_admin_set($1, $2, $3)")
-            .bind(provisioned.owner.id)
-            .bind(email)
-            .bind(password_hash)
-            .execute(&mut *tx)
-            .await?;
+        let provisioned =
+            insert_with_password(&mut tx, name, owner_name, email, password_hash).await?;
         tx.commit().await?;
         Ok(provisioned)
+    }
+
+    pub async fn bootstrap_organization(
+        &self,
+        name: &Name,
+        owner_name: &Name,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<Option<ProvisionedOrganization>, CoreError> {
+        let mut tx = self.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('turnesta.bootstrap', 0))")
+            .execute(&mut *tx)
+            .await?;
+        // A separate READ COMMITTED statement sees the winning installer's commit.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.organizations)")
+            .fetch_one(&mut *tx)
+            .await?;
+        if exists {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let provisioned =
+            insert_with_password(&mut tx, name, owner_name, email, password_hash).await?;
+        tx.commit().await?;
+        Ok(Some(provisioned))
     }
 
     pub async fn create_user(&self, name: &Name) -> Result<User, CoreError> {
@@ -85,6 +105,23 @@ impl Provisioner {
         tx.commit().await?;
         Ok(membership)
     }
+}
+
+async fn insert_with_password(
+    tx: &mut Transaction<'_, Postgres>,
+    name: &Name,
+    owner_name: &Name,
+    email: &str,
+    password_hash: &str,
+) -> Result<ProvisionedOrganization, CoreError> {
+    let provisioned = insert_organization(tx, name, owner_name).await?;
+    sqlx::query("SELECT auth.password_admin_set($1, $2, $3)")
+        .bind(provisioned.owner.id)
+        .bind(email)
+        .bind(password_hash)
+        .execute(&mut **tx)
+        .await?;
+    Ok(provisioned)
 }
 
 async fn insert_organization(

@@ -160,7 +160,20 @@ export class PublicBookingClient {
             canonical(body) !== canonical(s.pending.body)
           )
             throw new BookingGuestError(0, 'booking_pending');
-          if (!s.pending) {
+          let receipt;
+          if (s.pending) {
+            // A lost response may have committed even when new POSTs are throttled.
+            try {
+              receipt = await this.receipt(s.pending.token);
+            } catch (error) {
+              if (
+                !(error instanceof BookingGuestError) ||
+                error.status !== 404 ||
+                error.code !== 'not_found'
+              )
+                throw error;
+            }
+          } else {
             if (
               !body ||
               !validPublicInput(body) ||
@@ -177,9 +190,8 @@ export class PublicBookingClient {
             this.write(s);
           }
           const pending = s.pending;
-          let receipt;
           try {
-            receipt = await this.send(
+            receipt ??= await this.send(
               `/api/public/bookings/${encodeURIComponent(this.slug)}/receipt`,
               {
                 method: 'POST',
@@ -305,6 +317,8 @@ export function guestError(error) {
         'На этот номер уже есть несколько будущих записей. Позвоните в клинику.',
       booking_rate_limit:
         'Сейчас поступает много записей. Попробуйте немного позже.',
+      booking_client_limit:
+        'Из этой сети отправлено много запросов. Повторите восстановление позже. Заново заполнять анкету не нужно.',
       too_many_requests: 'Сервис занят. Повторите проверку чуть позже.',
       booking_access_expired:
         'Срок доступа к записи истёк. Обратитесь в организацию.',

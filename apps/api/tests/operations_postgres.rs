@@ -123,6 +123,29 @@ async fn auth_retention_is_bounded_preserves_live_work_and_dry_run_is_read_only(
     sqlx::query("INSERT INTO auth.invitation_deliveries(id,identity_id,code_hash,key_id,nonce,ciphertext,state,created_at,expires_at,finished_at) SELECT gen_random_uuid(),$1,sha256(convert_to($1::text||v.label,'UTF8')),decode(repeat('02',32),'hex'),CASE WHEN v.state='pending' THEN decode(repeat('03',24),'hex') END,CASE WHEN v.state='pending' THEN decode(repeat('04',16),'hex') END,v.state,now()-interval '90 days',now()-interval '31 days',CASE WHEN v.state='sent' THEN now()-interval '31 days' END FROM (VALUES ('pending','pending'),('sent','sent')) v(label,state)")
         .bind(identity).execute(&mut *tx).await.unwrap();
 
+    let tenant = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO core.organizations(id,name) VALUES($1,'Retention QA')")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.memberships(tenant_id,user_id,role) VALUES($1,$2,'operator')")
+        .bind(tenant)
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_invitations(tenant_id,user_id,job_id,sent_at)
+         SELECT $1,$2,id,now()-interval '31 days' FROM auth.invitation_deliveries
+         WHERE identity_id=$3 AND state='sent'",
+    )
+    .bind(tenant)
+    .bind(user)
+    .bind(identity)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     let count = |kind: &'static str, dry: bool| {
         sqlx::query_scalar::<_, i64>("SELECT auth.purge_batch($1,$2)")
             .bind(kind)
@@ -152,10 +175,32 @@ async fn auth_retention_is_bounded_preserves_live_work_and_dry_run_is_read_only(
         .fetch_one(&mut *tx)
         .await
         .unwrap();
+    let linked = "SELECT job_id IS NOT NULL FROM core.team_invitations
+                  WHERE tenant_id=$1 AND user_id=$2 AND sent_at=now()-interval '31 days'";
+    count("invitation_deliveries", true)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(linked)
+            .bind(tenant)
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
     count("invitation_deliveries", false)
         .fetch_one(&mut *tx)
         .await
         .unwrap();
+    assert!(
+        !sqlx::query_scalar::<_, bool>(linked)
+            .bind(tenant)
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
     count("login_codes", false)
         .fetch_one(&mut *tx)
         .await

@@ -29,7 +29,7 @@ acquire_backup_lock() {
 }
 
 acquire_maintenance_lock() {
-    command -v flock > /dev/null 2>&1 || fail 'flock is required for update and restore.'
+    command -v flock > /dev/null 2>&1 || fail 'flock is required for maintenance.'
     umask 077
     mkdir -p backups
     exec 7>>backups/.turnesta-maintenance.lock
@@ -42,6 +42,29 @@ compose() {
     else
         docker compose --env-file .env "$@"
     fi
+}
+
+start_checked_services() {
+    # Bootstrap, migration and inspection already completed with writers stopped.
+    services=$(compose config --services)
+    compose up --pull never --wait --no-deps api
+    if printf '%s\n' "$services" | grep -qx worker; then
+        compose up --pull never --wait --no-deps worker
+    fi
+    compose up --pull never --wait --no-deps caddy
+}
+
+prepare_images() {
+    images=$(compose config --images)
+    [ -n "$images" ] || fail 'No server images were resolved.'
+    while IFS= read -r image; do
+        if ! docker image inspect "$image" > /dev/null 2>&1; then
+            docker pull "$image"
+            docker image inspect "$image" > /dev/null
+        fi
+    done <<EOF
+$images
+EOF
 }
 
 server=false

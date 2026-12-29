@@ -66,15 +66,19 @@ Local retention defaults to the newest fourteen archives; offsite retention is s
 
 ## Updates and restore
 
-Use `update.sh IMAGE` after fetching the intended repository changes. It holds the maintenance lock, resolves/pins a digest, preserves the previous image/environment, backs up, stops its API/worker, then runs the new stack/migrations and inspector. Coordinate independently managed replicas/admin writers and expect downtime. Migration 32 changes appointment journal format; 40 changes public consent submission. Old incompatible processes must not run against those new schemas.
+Use `update.sh IMAGE` after fetching the intended repository changes. Coordinate independently managed replicas and administrative writers first. The script holds the maintenance lock, pins the target digest, preserves the previous image and environment, and makes sure all Compose images are available locally. It stops Caddy, the API and worker before taking the rollback snapshot. **Allow downtime for the entire backup, including encryption, offsite copy and monitoring**, as well as migrations and verification.
+
+The database starts first. The script runs bootstrap, migrations and inspector before starting the API, optional mail worker and Caddy in that order. Migration 46 allows a completed invitation delivery to be purged while keeping its team membership and resend timestamp. Apply the migration through the normal upgrade procedure.
 
 The no-argument update keeps the pinned version. Failure can restore `.env` without rolling back a changed schema/container. The printed old-image command is not a schema rollback. Use the appropriate restore plan/backup before an incompatible older image. Do not delete the saved previous image/environment while it is needed for recovery.
 
-A failed stop can leave some services stopped. Configuration rollback does not promise automatic service restart; inspect `dc ps --all` and follow the printed recovery instructions before declaring the installation healthy.
+If stopping or backing up fails, the script tries to restart just the containers that were running before maintenance. Once the upgrade begins, a failure instead triggers a stop of the application services and an attempt to restore the prior environment. Check `dc ps --all`, the actual migration state and the printed recovery instructions before reopening access.
 
-`restore.sh ARCHIVE [IDENTITY_FILE]` asks for `restore` and destructively replaces the current database. It decrypts/authenticates encrypted input before replacing data, restores into turnesta_restore, swaps databases, starts the stack and runs inspector. Replaced data remains in turnesta_previous only until the next restore. There is no automatic pre-restore backup; take one explicitly if needed. A fresh-server recovery needs a fresh checkout, protected matching `.env`, the app image and backup, plus its age identity when encrypted.
+`restore.sh ARCHIVE [IDENTITY_FILE]` asks for `restore` and destructively replaces the current database. Take a separate backup first if needed. Quiesce independent writers and plan for all changes since the archive to be absent in the restored data. A fresh-server recovery needs a fresh checkout, protected matching `.env`, the app image and backup, plus its age identity when encrypted.
 
-Update/restore share a maintenance flock; backup has a separate flock. Locks wait at most ten minutes. Do not defeat them or infer completion from the existence of an archive filename alone.
+The script authenticates encrypted input and restores into `turnesta_restore`. The `deploy/compose.restore.yaml` overlay directs migrations and both inspector connections to that staging database. A failed stage check prevents the swap. After verification, the script stops application services and renames the databases in one transaction. A failed rename preserves all original names. Inspect the database names and service states before retrying after an interruption. The replaced database stays in `turnesta_previous` until the next successful swap. If cleanup reports a retained `turnesta_displaced_*` database, protect that older copy and review it before disposal.
+
+Server update, restore and purge share a maintenance lock. Backup and restore also share a separate backup lock. Locks wait at most ten minutes. Confirm successful completion and archive readability before relying on a backup.
 
 ## Scheduling and retention cleanup
 
@@ -116,11 +120,13 @@ These bounds apply in addition to database capacity checks and are not a measure
 
 | Flow | Bound |
 | --- | --- |
+| Public HTTP and Queue SSE with the trusted IP header enabled | Eight concurrent short requests and eight independent streams per IP or IPv6 /64 per API process |
+| Public booking POSTs with the trusted IP header enabled | Ten per hour and thirty per day per IP or IPv6 /64 per API process, including retries |
 | New public bookings | 30/minute and 1000 active public appointments per location |
 | Public bookings for one normalized phone | Three active online appointments per location; digit comparison does not equate +7 and 8 prefixes |
 | Public guest Queue issuance | 30 new tickets per rolling minute and 500 total waiting tickets per queue |
 
-Successful retries of an existing public intention do not consume another new-record quota. Manual appointments do not consume public-booking quotas. Undated public appointments remain active until cancellation. A submission without a phone is not subject to the phone-based quota. These checks do not verify a contact or establish one unique person per browser. Run representative traffic and dependency tests on the target deployment.
+Public booking recovery first reads the saved receipt. Only a missing receipt triggers a repeat POST with the original key and answers. The HTTP admission error `booking_client_limit` preserves the pending request for later recovery. Successful replays do not consume a new-record quota. Manual appointments do not consume public-booking quotas. Undated public appointments remain active until cancellation. A submission without a phone is not subject to the phone-based quota. These checks do not verify a contact or establish one unique person per browser. Run representative traffic and dependency tests on the target deployment.
 
 ## Monthly restore rehearsal
 

@@ -56,6 +56,10 @@ case "$1" in
     compose)
         : > "$mark-docker"
         case " $* " in
+            *' config --images '*) echo postgres:test ;;
+            *' config --services '*) echo api ;;
+            *'SELECT EXISTS(SELECT 1 FROM pg_database'*) echo f ;;
+            *' ps --status running '*) echo api-container ;;
             *' ps '*) sed -n 's/^TURNESTA_IMAGE=//p' "$TEST_ROOT/.env" > "$mark-read"; echo api-container ;;
             *' pg_dump '*)
                 [ "${PAUSE_DUMP:-false}" = false ] || pause
@@ -64,7 +68,9 @@ case "$1" in
             *' pg_restore --no-password '*)
                 [ "${PAUSE_RESTORE:-false}" = false ] || pause
                 [ "$(cat)" = PGDMP-test ] ;;
-            *' up --pull never --wait'*)
+            *' up --pull never --wait --no-deps api '*)
+                # Restore uses the configured image directly from .env.
+                [ -n "${TURNESTA_IMAGE:-}" ] || exit 0
                 printf '%s\n' "$TURNESTA_IMAGE" > "$TEST_ROOT/running"
                 [ "${PAUSE_UP:-false}" = false ] || pause
                 exit "${UP_EXIT:-0}" ;;

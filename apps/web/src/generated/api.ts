@@ -1298,6 +1298,17 @@ export interface components {
             /** @enum {string} */
             type: "save_offer";
         };
+        BookingDaySummary: {
+            /** Format: int64 */
+            booked?: number | null;
+            /** Format: int64 */
+            free?: number | null;
+            next_day?: components["schemas"]["NextBookingDay"] | null;
+            /** Format: int64 */
+            ready: number;
+            /** Format: int64 */
+            total: number;
+        };
         /** @enum {string} */
         BookingFieldKind: "client_name" | "phone" | "email" | "note" | "text" | "select";
         BookingForm: {
@@ -1314,6 +1325,7 @@ export interface components {
             items: components["schemas"]["Offer"][];
             /** Format: uuid */
             next_cursor?: string | null;
+            summary: components["schemas"]["BookingDaySummary"];
         };
         BookingPresetPage: {
             items: components["schemas"]["Preset"][];
@@ -1525,6 +1537,13 @@ export interface components {
             /** Format: int32 */
             expected_version: number;
             visible_services: string[];
+        };
+        NextBookingDay: {
+            /** Format: int64 */
+            booked?: number | null;
+            /** Format: int64 */
+            count: number;
+            date: string;
         };
         Offer: {
             blocked_by_booking?: boolean | null;

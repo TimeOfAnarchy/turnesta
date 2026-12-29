@@ -5343,6 +5343,47 @@
           }
         ]
       },
+      "BookingDaySummary": {
+        "type": "object",
+        "required": [
+          "total",
+          "ready"
+        ],
+        "properties": {
+          "booked": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "next_day": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NextBookingDay"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "BookingFieldKind": {
         "type": "string",
         "enum": [
@@ -5403,7 +5444,8 @@
       "BookingOfferPage": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "summary"
         ],
         "properties": {
           "items": {
@@ -5418,6 +5460,9 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/BookingDaySummary"
           }
         }
       },
@@ -6221,6 +6266,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "NextBookingDay": {
+        "type": "object",
+        "required": [
+          "date",
+          "count"
+        ],
+        "properties": {
+          "booked": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": "string"
+          }
+        }
       },
       "Offer": {
         "type": "object",
