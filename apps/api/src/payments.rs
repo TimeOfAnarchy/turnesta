@@ -127,9 +127,6 @@ pub struct MockDispatcher {
 
 impl MockDispatcher {
     pub fn new(pool: PgPool, config: PaymentConfig) -> Result<Self, PaymentError> {
-        // Keep one process-wide provider shared with SQLx and SMTP. An existing
-        // provider is retained; rustls-no-provider requires explicit setup.
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(5))
@@ -217,7 +214,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn dispatcher_builds_with_the_shared_ring_tls_provider() {
+    async fn dispatcher_builds_without_manual_tls_setup() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .unwrap();

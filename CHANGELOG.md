@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- Updated `lettre` to 0.11.27 and `serde_json` to 1.0.157 to address RustSec advisories. SMTP, PostgreSQL and mock payment callbacks now use `rustls` 0.23.49 with the AWS-LC provider.
+
 ### Fixed
 
 - Staff workspaces isolate cached data by user and hide client details as soon as the refreshed role loses access.
