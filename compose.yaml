@@ -37,7 +37,7 @@ services:
     restart: unless-stopped
 
   db:
-    image: postgres:18-bookworm
+    image: postgres:19-bookworm
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-turnesta}
       POSTGRES_USER: ${POSTGRES_USER:-turnesta}
@@ -56,7 +56,7 @@ services:
     stop_grace_period: 30s
 
   db-bootstrap:
-    image: postgres:18-bookworm
+    image: postgres:19-bookworm
     user: postgres
     entrypoint: ["psql", "--no-psqlrc", "--set=ON_ERROR_STOP=1", "--file=/bootstrap/bootstrap.sql"]
     environment:
